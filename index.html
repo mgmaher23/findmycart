@@ -169,6 +169,11 @@ header {
     min-height: 14px;
 }
 
+/* CONNECTION MODE SELECTOR */
+.connection-modes{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin:-10px 0 18px}
+.mode-button{border:1px solid #40536d;border-radius:12px;padding:11px 8px;background:#1b293c;color:#cbd5e1;font-size:12px;font-weight:750;cursor:pointer}
+.mode-button.active{background:#244d85;border-color:#5794f7;color:white}
+
 /* ALERT BUTTONS */
 
 .section-heading {
@@ -384,6 +389,11 @@ footer {
             Connect your FindMyCart tracker to get started.
         </div>
 
+        <div class="connection-modes" role="group" aria-label="Connection method">
+            <button type="button" class="mode-button active" id="wifiModeButton">Wi-Fi</button>
+            <button type="button" class="mode-button" id="bluetoothModeButton">Bluetooth</button>
+        </div>
+
         <button class="connect-button" id="connectButton">
             CONNECT TO FINDMYCART
         </button>
@@ -530,419 +540,134 @@ footer {
 
 
 <script>
+const SERVICE_UUID="6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+const RX_UUID="6e400002-b5a3-f393-e0a9-e50e24dcca9e";
+const TX_UUID="6e400003-b5a3-f393-e0a9-e50e24dcca9e";
 
-// ------------------------------------
-// BLUETOOTH UUIDS
-// ------------------------------------
+let connectionMode="wifi", device=null, characteristic=null, txCharacteristic=null, wifiConnected=false;
 
-const SERVICE_UUID =
-    "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+const statusText=document.getElementById("connectionLabel");
+const connectionPill=document.getElementById("connectionPill");
+const connectButton=document.getElementById("connectButton");
+const controlButtons=document.querySelectorAll(".control");
+const feedback=document.getElementById("feedback");
+const feedbackText=document.getElementById("feedbackText");
+const wifiModeButton=document.getElementById("wifiModeButton");
+const bluetoothModeButton=document.getElementById("bluetoothModeButton");
+const deviceHeading=document.getElementById("deviceHeading");
+const deviceDescription=document.getElementById("deviceDescription");
+const connectionHelp=document.getElementById("connectionHelp");
 
-const RX_UUID =
-    "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
+function showFeedback(message,type=""){feedbackText.textContent=message;feedback.className="feedback "+type;}
+function setControlsEnabled(enabled){controlButtons.forEach(button=>button.disabled=!enabled);}
+function isPicoLocalPage(){return location.protocol==="http:"&&location.hostname!=="localhost"&&location.hostname!=="127.0.0.1"&&location.port==="";}
 
-const TX_UUID =
-    "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
-
-
-// ------------------------------------
-// BLUETOOTH VARIABLES
-// ------------------------------------
-
-let device = null;
-let characteristic = null;
-let txCharacteristic = null;
-
-
-// ------------------------------------
-// WEBSITE ELEMENTS
-// ------------------------------------
-
-const statusText =
-    document.getElementById("connectionLabel");
-
-const connectionPill =
-    document.getElementById("connectionPill");
-
-const connectButton =
-    document.getElementById("connectButton");
-
-const controlButtons =
-    document.querySelectorAll(".control");
-
-const feedback =
-    document.getElementById("feedback");
-
-const feedbackText =
-    document.getElementById("feedbackText");
-
-
-// ------------------------------------
-// DISPLAY STATUS MESSAGES
-// ------------------------------------
-
-function showFeedback(message, type = "") {
-
-    feedbackText.textContent = message;
-    feedback.className = "feedback " + type;
-
+function updateConnectButton(){
+ if(connectionMode==="wifi"){
+  connectButton.textContent=wifiConnected?"DISCONNECT WI-FI":"CONNECT OVER WI-FI";
+  connectionHelp.textContent=isPicoLocalPage()?"Connect your phone or laptop to the same Wi-Fi as FindMyCart.":"For Wi-Fi control, open this page using your Pico's local address (for example http://192.168.1.188).";
+ }else{
+  connectButton.textContent=device&&device.gatt&&device.gatt.connected?"DISCONNECT BLUETOOTH":"CONNECT TO FINDMYCART";
+  connectionHelp.textContent="Bluetooth requires a compatible browser, such as Chrome on Windows or Android. iPhone users can use nRF Connect.";
+ }
 }
-
-
-// ------------------------------------
-// UPDATE CONNECTION STATUS
-// ------------------------------------
-
-function updateConnection(connected) {
-
-    statusText.textContent =
-        connected ? "CONNECTED" : "OFFLINE";
-
-    connectionPill.classList.toggle(
-        "connected",
-        connected
-    );
-
-    connectButton.textContent =
-        connected
-            ? "DISCONNECT DEVICE"
-            : "CONNECT TO FINDMYCART";
-
-    document.getElementById("deviceHeading").textContent =
-        connected
-            ? "Ready to find it?"
-            : "Ready when you are.";
-
-    document.getElementById("deviceDescription").textContent =
-        connected
-            ? "Your tracker is connected and ready."
-            : "Connect your FindMyCart tracker to get started.";
-
-    document.getElementById("connectionHelp").textContent =
-        connected
-            ? "Bluetooth connection active."
-            : "Make sure your tracker is powered on.";
-
-    controlButtons.forEach(button => {
-        button.disabled = !connected;
-    });
-
-    if (!connected) {
-        showFeedback("Connect your device to begin.");
-    }
-
+function updateConnection(connected,label){
+ statusText.textContent=connected?(label||"CONNECTED"):"OFFLINE";
+ connectionPill.classList.toggle("connected",connected);
+ deviceHeading.textContent=connected?"Ready to find it?":"Ready when you are.";
+ deviceDescription.textContent=connected?"Your tracker is connected and ready.":"Connect your FindMyCart tracker to get started.";
+ setControlsEnabled(connected);updateConnectButton();
+ if(!connected)showFeedback("Connect your device to begin.");
 }
-
-
-// ------------------------------------
-// RECEIVE PHYSICAL BUTTON UPDATES
-// ------------------------------------
-
-function handleDeviceNotification(event) {
-
-    const message = new TextDecoder()
-        .decode(event.target.value)
-        .trim();
-
-    console.log("Tracker update:", message);
-
-    switch (message) {
-
-        case "BUTTON_PRESSED":
-
-            showFeedback(
-                "Physical button pressed.",
-                "success"
-            );
-
-            break;
-
-
-        case "ALERT_STOPPED":
-
-            showFeedback(
-                "Alert stopped. You're all set.",
-                "success"
-            );
-
-            break;
-
-
-        case "DOUBLE_CLICK":
-
-            showFeedback(
-                "Double click detected — no action."
-            );
-
-            break;
-
-
-        case "TEST_STARTED":
-
-            showFeedback(
-                "Physical button test signal activated.",
-                "success"
-            );
-
-            break;
-
-
-        default:
-
-            showFeedback(
-                "Tracker update: " + message
-            );
-
-    }
-
+function selectMode(mode){
+ connectionMode=mode;
+ wifiModeButton.classList.toggle("active",mode==="wifi");
+ bluetoothModeButton.classList.toggle("active",mode==="bluetooth");
+ if(mode==="wifi"){
+  statusText.textContent=wifiConnected?"WI-FI CONNECTED":"OFFLINE";
+  connectionPill.classList.toggle("connected",wifiConnected);setControlsEnabled(wifiConnected);
+  if(!wifiConnected&&!isPicoLocalPage())showFeedback("Open the local Pico address to use Wi-Fi controls.");
+  else if(!wifiConnected)showFeedback("Press Connect over Wi-Fi to check your tracker.");
+ }else{
+  const connected=!!(device&&device.gatt&&device.gatt.connected);
+  statusText.textContent=connected?"BLUETOOTH":"OFFLINE";
+  connectionPill.classList.toggle("connected",connected);setControlsEnabled(connected);
+  if(!connected)showFeedback("Connect to FindMyCart over Bluetooth.");
+ }
+ updateConnectButton();
 }
-
-
-// ------------------------------------
-// CONNECT TO FINDMYCART
-// ------------------------------------
-
-async function connectBluetooth() {
-
-    try {
-
-        // Disconnect if already connected
-
-        if (device && device.gatt.connected) {
-
-            device.gatt.disconnect();
-            return;
-
-        }
-
-
-        // Check browser Bluetooth support
-
-        if (!navigator.bluetooth) {
-
-            showFeedback(
-                "Web Bluetooth is unavailable in this browser.",
-                "error"
-            );
-
-            return;
-
-        }
-
-
-        connectButton.disabled = true;
-        connectButton.textContent = "SEARCHING...";
-
-        showFeedback(
-            "Searching for your FindMyCart tracker..."
-        );
-
-
-        // Find the Pico by advertised name
-
-        device = await navigator.bluetooth.requestDevice({
-
-            filters: [
-                { name: "FindMyCart" }
-            ],
-
-            optionalServices: [SERVICE_UUID]
-
-        });
-
-
-        // Handle unexpected disconnection
-
-        device.addEventListener(
-            "gattserverdisconnected",
-            () => {
-
-                characteristic = null;
-                txCharacteristic = null;
-
-                updateConnection(false);
-
-                showFeedback(
-                    "Your tracker disconnected.",
-                    "error"
-                );
-
-            }
-        );
-
-
-        // Connect to Pico Bluetooth
-
-        const server = await device.gatt.connect();
-
-
-        // Access Bluetooth service
-
-        const service =
-            await server.getPrimaryService(SERVICE_UUID);
-
-
-        // Get RX characteristic for sending commands
-
-        characteristic =
-            await service.getCharacteristic(RX_UUID);
-
-
-        // Get TX characteristic for receiving notifications
-
-        txCharacteristic =
-            await service.getCharacteristic(TX_UUID);
-
-
-        // Enable notifications from Pico
-
-        await txCharacteristic.startNotifications();
-
-
-        // Listen for physical button updates
-
-        txCharacteristic.addEventListener(
-            "characteristicvaluechanged",
-            handleDeviceNotification
-        );
-
-
-        // Update website
-
-        updateConnection(true);
-
-        showFeedback(
-            "Connected. Physical button updates are active.",
-            "success"
-        );
-
-        console.log(
-            "FindMyCart connected successfully."
-        );
-
-
-    } catch (error) {
-
-        console.error(
-            "Bluetooth connection error:",
-            error
-        );
-
-        showFeedback(
-            "Connection failed: " + error.message,
-            "error"
-        );
-
-        updateConnection(false);
-
-
-    } finally {
-
-        connectButton.disabled = false;
-
-    }
-
+async function connectWifi(){
+ if(!isPicoLocalPage()){wifiConnected=false;updateConnection(false);showFeedback("Wi-Fi mode must be opened from the Pico's local address, not the GitHub Pages HTTPS address.","error");return;}
+ connectButton.disabled=true;connectButton.textContent="CHECKING WI-FI...";
+ try{
+  const response=await fetch("/status",{method:"GET",cache:"no-store"});
+  if(!response.ok)throw new Error("Pico did not respond");
+  await response.text();wifiConnected=true;updateConnection(true,"WI-FI CONNECTED");
+  showFeedback("Connected to FindMyCart over Wi-Fi.","success");
+ }catch(error){
+  wifiConnected=false;updateConnection(false);
+  showFeedback("Could not reach FindMyCart. Check that your phone and Pico are on the same Wi-Fi network.","error");
+ }finally{connectButton.disabled=false;updateConnectButton();}
 }
-
-
-// ------------------------------------
-// SEND COMMANDS TO FINDMYCART
-// ------------------------------------
-
-async function sendCommand(command) {
-
-    if (!characteristic) {
-
-        showFeedback(
-            "Connect your tracker first.",
-            "error"
-        );
-
-        return;
-
-    }
-
-
-    const messages = {
-
-        flash: "LED flashing. Time to find it.",
-
-        beep: "Sound alert activated.",
-
-        both3: "Quick flash and beep activated.",
-
-        both: "Continuous alert activated.",
-
-        off: "Stopping alerts..."
-
-    };
-
-
-    try {
-
-        // Convert command into Bluetooth data
-
-        const data = new TextEncoder().encode(command);
-
-
-        // Send command to Pico
-
-        await characteristic.writeValueWithResponse(data);
-
-
-        // Display feedback
-
-        showFeedback(
-            messages[command] || "Command sent.",
-            "success"
-        );
-
-        console.log(
-            "Command sent:",
-            command
-        );
-
-
-    } catch (error) {
-
-        console.error(
-            "Command error:",
-            error
-        );
-
-        showFeedback(
-            "Could not send command: " + error.message,
-            "error"
-        );
-
-    }
-
+async function connectBluetooth(){
+ try{
+  if(device&&device.gatt&&device.gatt.connected){device.gatt.disconnect();return;}
+  if(!navigator.bluetooth){showFeedback("Web Bluetooth is unavailable here. Use a compatible browser or nRF Connect on iPhone.","error");return;}
+  connectButton.disabled=true;connectButton.textContent="SEARCHING...";
+  showFeedback("Searching for your FindMyCart tracker...");
+  device=await navigator.bluetooth.requestDevice({filters:[{name:"FindMyCart"}],optionalServices:[SERVICE_UUID]});
+  device.addEventListener("gattserverdisconnected",()=>{
+   characteristic=null;txCharacteristic=null;
+   if(connectionMode==="bluetooth"){updateConnection(false);showFeedback("Your tracker disconnected.","error");}
+  });
+  const server=await device.gatt.connect();
+  const service=await server.getPrimaryService(SERVICE_UUID);
+  characteristic=await service.getCharacteristic(RX_UUID);
+  txCharacteristic=await service.getCharacteristic(TX_UUID);
+  await txCharacteristic.startNotifications();
+  txCharacteristic.addEventListener("characteristicvaluechanged",handleDeviceNotification);
+  updateConnection(true,"BLUETOOTH");
+  showFeedback("Bluetooth connected. Physical button updates are active.","success");
+ }catch(error){
+  console.error("Bluetooth connection error:",error);
+  showFeedback("Connection failed: "+error.message,"error");updateConnection(false);
+ }finally{connectButton.disabled=false;updateConnectButton();}
 }
-
-
-// ------------------------------------
-// CONNECT BUTTON
-// ------------------------------------
-
-connectButton.addEventListener(
-    "click",
-    connectBluetooth
-);
-
-
-// ------------------------------------
-// CHECK BLUETOOTH SUPPORT
-// ------------------------------------
-
-if (!navigator.bluetooth) {
-
-    showFeedback(
-        "Open this page in Chrome on Windows to use Bluetooth.",
-        "error"
-    );
-
+function handleDeviceNotification(event){
+ const message=new TextDecoder().decode(event.target.value).trim();
+ switch(message){
+  case "BUTTON_PRESSED":showFeedback("Physical button pressed.","success");break;
+  case "ALERT_STOPPED":showFeedback("Alert stopped. You're all set.","success");break;
+  case "DOUBLE_CLICK":showFeedback("Double click detected — no action.");break;
+  case "TEST_STARTED":showFeedback("Physical button test signal activated.","success");break;
+  default:showFeedback("Tracker update: "+message);
+ }
 }
-
+async function sendCommand(command){
+ const messages={flash:"LED flashing. Time to find it.",beep:"Sound alert activated.",both3:"Quick flash and beep activated.",both:"Continuous alert activated.",off:"Stopping alerts..."};
+ try{
+  if(connectionMode==="wifi"){
+   if(!wifiConnected||!isPicoLocalPage()){showFeedback("Connect to FindMyCart over Wi-Fi first.","error");return;}
+   const response=await fetch("/cmd?c="+encodeURIComponent(command),{method:"GET",cache:"no-store"});
+   if(!response.ok)throw new Error("Pico rejected the command");
+   await response.text();
+  }else{
+   if(!characteristic||!(device&&device.gatt&&device.gatt.connected)){showFeedback("Connect your tracker over Bluetooth first.","error");return;}
+   await characteristic.writeValueWithResponse(new TextEncoder().encode(command));
+  }
+  showFeedback(messages[command]||"Command sent.","success");
+  console.log("Command sent:",command,"via",connectionMode);
+ }catch(error){
+  console.error("Command error:",error);showFeedback("Could not send command: "+error.message,"error");
+  if(connectionMode==="wifi"){wifiConnected=false;updateConnection(false);}
+ }
+}
+wifiModeButton.addEventListener("click",()=>selectMode("wifi"));
+bluetoothModeButton.addEventListener("click",()=>selectMode("bluetooth"));
+connectButton.addEventListener("click",()=>connectionMode==="wifi"?connectWifi():connectBluetooth());
+selectMode("wifi");
+if(isPicoLocalPage())connectWifi();
+else showFeedback("Choose Bluetooth here, or open the Pico's local address for Wi-Fi.");
 </script>
 
 </body>
